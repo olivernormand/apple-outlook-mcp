@@ -1,0 +1,20 @@
+[project]
+name = "apple-outlook-mcp"
+version = "0.1.0"
+description = "MCP server for Exchange/Outlook accounts in Apple Mail"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [
+    { name = "Oliver Normand", email = "oliver@normand.uk" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastmcp>=2.0.0",
+]
+
+[project.scripts]
+apple-outlook-mcp = "apple_outlook_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
