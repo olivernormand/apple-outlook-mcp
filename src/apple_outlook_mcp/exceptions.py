@@ -1,5 +1,5 @@
 """
-Custom exceptions for Apple Mail MCP operations.
+Custom exceptions for Mail operations.
 """
 
 
@@ -35,17 +35,5 @@ class MailMessageNotFoundError(MailError):
 
 class MailAppleScriptError(MailError):
     """AppleScript execution failed."""
-
-    pass
-
-
-class MailPermissionError(MailError):
-    """Permission denied for operation."""
-
-    pass
-
-
-class MailOperationCancelledError(MailError):
-    """User cancelled the operation."""
 
     pass

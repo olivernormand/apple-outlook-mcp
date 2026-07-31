@@ -12,11 +12,19 @@ from .exceptions import (
 )
 from .mail_connector import AppleMailConnector
 
-# Initialize FastMCP server
 mcp = FastMCP("Apple Outlook")
 
-# Lazy initialization for mail connector
 _mail: AppleMailConnector | None = None
+
+# Errors that are reported back to the caller as text rather than raised.
+MAIL_ERRORS = (
+    MailAccountNotConfiguredError,
+    MailAccountNotFoundError,
+    MailMailboxNotFoundError,
+    MailMessageNotFoundError,
+    MailAppleScriptError,
+    ValueError,
+)
 
 
 def get_mail() -> AppleMailConnector:
@@ -33,6 +41,33 @@ def get_mail() -> AppleMailConnector:
 
 
 @mcp.tool
+def list_accounts() -> str:
+    """List all configured mail accounts.
+
+    Use this to discover valid account names, including the one to set as
+    DEFAULT_ACCOUNT_NAME.
+
+    Returns:
+        Formatted list of accounts and their email addresses
+    """
+    try:
+        accounts = get_mail().list_accounts()
+
+        if not accounts:
+            return "No accounts found."
+
+        lines = [f"Found {len(accounts)} account(s):\n"]
+        for acc in accounts:
+            addresses = ", ".join(acc["email_addresses"]) or "no addresses"
+            lines.append(f"  {acc['name']} ({addresses})")
+
+        return "\n".join(lines)
+
+    except MAIL_ERRORS as e:
+        return f"Error: {e}"
+
+
+@mcp.tool
 def list_mailboxes(account: str | None = None) -> str:
     """List all mailboxes for an account.
 
@@ -44,34 +79,19 @@ def list_mailboxes(account: str | None = None) -> str:
     """
     try:
         account = resolve_account(account)
-        mail = get_mail()
-        mailboxes = mail.list_mailboxes(account)
+        mailboxes = get_mail().list_mailboxes(account)
 
         if not mailboxes:
             return f"No mailboxes found for account '{account}'."
 
-        # Parse the raw mailbox data
-        raw = mailboxes[0].get("raw", "")
-        if not raw:
-            return f"No mailboxes found for account '{account}'."
-
         lines = [f"Mailboxes for '{account}':\n"]
-        # Parse "mbName:X, unreadCount:Y" format
-        parts = raw.split(", mbName:")
-        for part in parts:
-            part = part.replace("mbName:", "")
-            if ", unreadCount:" in part:
-                name, count = part.split(", unreadCount:")
-                unread = f" ({count} unread)" if count != "0" else ""
-                lines.append(f"  {name}{unread}")
+        for mb in mailboxes:
+            unread = f" ({mb['unread_count']} unread)" if mb["unread_count"] else ""
+            lines.append(f"  {mb['name']}{unread}")
 
         return "\n".join(lines)
 
-    except MailAccountNotConfiguredError as e:
-        return f"Error: {e}"
-    except MailAccountNotFoundError:
-        return f"Error: Account '{account}' not found."
-    except MailAppleScriptError as e:
+    except MAIL_ERRORS as e:
         return f"Error: {e}"
 
 
@@ -86,6 +106,10 @@ def search_messages(
 ) -> str:
     """Search for messages matching criteria.
 
+    Message IDs returned here are Apple Mail's volatile integer IDs. They can
+    change when mail syncs, so use them promptly and re-run the search rather
+    than storing them.
+
     Args:
         account: Account name. Omit to use the configured default account.
         mailbox: Mailbox name (default: "Inbox")
@@ -99,8 +123,7 @@ def search_messages(
     """
     try:
         account = resolve_account(account)
-        mail = get_mail()
-        messages = mail.search_messages(
+        messages = get_mail().search_messages(
             account=account,
             mailbox=mailbox,
             sender_contains=sender_contains,
@@ -113,90 +136,102 @@ def search_messages(
             return f"No messages found in {account}/{mailbox}."
 
         lines = [f"Found {len(messages)} messages in {account}/{mailbox}:\n"]
-
         for i, msg in enumerate(messages, 1):
-            read_marker = "" if msg.get("read_status") else " [UNREAD]"
-            lines.append(f"{i}. {msg.get('subject', 'No subject')}{read_marker}")
-            lines.append(f"   From: {msg.get('sender', 'Unknown')}")
-            lines.append(f"   Date: {msg.get('date_received', 'Unknown')}")
-            lines.append(f"   ID: {msg.get('id', 'Unknown')}\n")
+            read_marker = "" if msg["read_status"] else " [UNREAD]"
+            lines.append(f"{i}. {msg['subject'] or 'No subject'}{read_marker}")
+            lines.append(f"   From: {msg['sender']}")
+            lines.append(f"   Date: {msg['date_received']}")
+            lines.append(f"   ID: {msg['id']} (in {account}/{mailbox})\n")
 
         return "\n".join(lines)
 
-    except MailAccountNotConfiguredError as e:
-        return f"Error: {e}"
-    except (MailAccountNotFoundError, MailMailboxNotFoundError) as e:
-        return f"Error: {e}"
-    except MailAppleScriptError as e:
+    except MAIL_ERRORS as e:
         return f"Error: {e}"
 
 
 @mcp.tool
-def get_message(message_id: str, include_content: bool = True) -> str:
+def get_message(
+    message_id: str,
+    include_content: bool = True,
+    account: str | None = None,
+    mailbox: str | None = None,
+) -> str:
     """Get full details of a specific message.
 
     Args:
         message_id: Message ID from search results
         include_content: Include message body (default: true)
+        account: Account containing the message. Omit to use the default account.
+        mailbox: Mailbox containing the message. Passing both this and account
+            makes the lookup direct instead of scanning every mailbox.
 
     Returns:
         Formatted message details
     """
     try:
-        mail = get_mail()
-        msg = mail.get_message(message_id, include_content=include_content)
+        msg = get_mail().get_message(
+            message_id,
+            include_content=include_content,
+            account=resolve_account(account),
+            mailbox=mailbox,
+        )
 
         lines = [
-            f"Subject: {msg.get('subject', 'No subject')}",
-            f"From: {msg.get('sender', 'Unknown')}",
-            f"Date: {msg.get('date_received', 'Unknown')}",
-            f"Read: {'Yes' if msg.get('read_status') else 'No'}",
-            f"Flagged: {'Yes' if msg.get('flagged') else 'No'}",
-            f"ID: {msg.get('id', message_id)}",
+            f"Subject: {msg['subject'] or 'No subject'}",
+            f"From: {msg['sender']}",
+            f"Date: {msg['date_received']}",
+            f"Read: {'Yes' if msg['read_status'] else 'No'}",
+            f"Flagged: {'Yes' if msg['flagged'] else 'No'}",
+            f"ID: {msg['id']}",
         ]
 
-        if include_content and msg.get("content"):
-            lines.append(f"\n--- Content ---\n{msg.get('content')}")
+        if include_content and msg["content"]:
+            lines.append(f"\n--- Content ---\n{msg['content']}")
 
         return "\n".join(lines)
 
-    except MailMessageNotFoundError:
-        return f"Error: Message '{message_id}' not found."
-    except MailAppleScriptError as e:
+    except MAIL_ERRORS as e:
         return f"Error: {e}"
 
 
 @mcp.tool
-def get_attachments(message_id: str) -> str:
+def get_attachments(
+    message_id: str,
+    account: str | None = None,
+    mailbox: str | None = None,
+) -> str:
     """Get list of attachments from a message.
 
     Args:
         message_id: Message ID from search results
+        account: Account containing the message. Omit to use the default account.
+        mailbox: Mailbox containing the message. Passing both this and account
+            makes the lookup direct instead of scanning every mailbox.
 
     Returns:
         Formatted list of attachments
     """
     try:
-        mail = get_mail()
-        attachments = mail.get_attachments(message_id)
+        attachments = get_mail().get_attachments(
+            message_id,
+            account=resolve_account(account),
+            mailbox=mailbox,
+        )
 
         if not attachments:
             return "No attachments found."
 
         lines = [f"Found {len(attachments)} attachment(s):\n"]
-
         for i, att in enumerate(attachments, 1):
-            size_kb = att.get("size", 0) / 1024
-            downloaded = "Downloaded" if att.get("downloaded") else "Not downloaded"
-            lines.append(f"{i}. {att.get('name', 'Unknown')}")
-            lines.append(f"   Type: {att.get('mime_type', 'Unknown')}")
+            size_kb = att["size"] / 1024
+            downloaded = "Downloaded" if att["downloaded"] else "Not downloaded"
+            lines.append(f"{i}. {att['name']}")
+            lines.append(f"   Type: {att['mime_type']}")
             lines.append(f"   Size: {size_kb:.1f} KB ({downloaded})\n")
 
         return "\n".join(lines)
 
-    except MailMessageNotFoundError:
-        return f"Error: Message '{message_id}' not found."
-    except MailAppleScriptError as e:
+    except MAIL_ERRORS as e:
         return f"Error: {e}"
 
 
@@ -206,38 +241,54 @@ def get_attachments(message_id: str) -> str:
 
 
 @mcp.tool
-def delete_messages(message_ids: list[str], permanent: bool = False) -> str:
-    """Delete messages (move to trash or permanently delete).
+def delete_messages(
+    message_ids: list[str],
+    permanent: bool = False,
+    account: str | None = None,
+) -> str:
+    """Delete messages, moving them to Deleted Items.
+
+    Message IDs are volatile and can change when mail syncs. Re-run a search
+    immediately before deleting so an ID cannot resolve to a different message.
 
     Args:
         message_ids: List of message IDs to delete
-        permanent: If True, permanently delete; if False, move to Deleted Items (default)
+        permanent: If True, also purge each message from Deleted Items
+        account: Account containing the messages. Omit to use the default account.
 
     Returns:
-        Result message
+        Result message reporting what was trashed and what was purged
     """
     try:
         if not message_ids:
             return "No messages to delete."
 
         if len(message_ids) > 100:
-            return (
-                f"Error: Cannot delete {len(message_ids)} messages at once (max: 100)."
-            )
+            return f"Error: Cannot delete {len(message_ids)} messages at once (max: 100)."
 
-        mail = get_mail()
-        count = mail.delete_messages(
+        counts = get_mail().delete_messages(
             message_ids=message_ids,
             permanent=permanent,
-            skip_bulk_check=False,
+            account=resolve_account(account),
         )
 
-        action = "permanently deleted" if permanent else "moved to Deleted Items"
-        return f"Successfully {action} {count} message(s)."
+        if not permanent:
+            return f"Moved {counts['trashed']} message(s) to Deleted Items."
 
-    except MailMessageNotFoundError as e:
-        return f"Error: {e}"
-    except MailAppleScriptError as e:
+        # Report the two steps separately: purging can fail independently of
+        # the move, and claiming a permanent delete that did not happen would
+        # be worse than reporting the shortfall.
+        summary = (
+            f"Moved {counts['trashed']} message(s) to Deleted Items, "
+            f"of which {counts['purged']} were purged permanently."
+        )
+        remaining = counts["trashed"] - counts["purged"]
+        if remaining > 0:
+            summary += f" {remaining} could not be purged and remain in Deleted Items."
+
+        return summary
+
+    except MAIL_ERRORS as e:
         return f"Error: {e}"
 
 
@@ -260,17 +311,16 @@ def create_draft(
     Args:
         subject: Email subject
         body: Email body (plain text)
-        to: List of recipient email addresses (optional)
-        cc: List of CC recipients (optional)
-        bcc: List of BCC recipients (optional)
+        to: List of recipient email addresses
+        cc: List of CC recipients
+        bcc: List of BCC recipients
         visible: Open a compose window for review (default: False)
 
     Returns:
         Success message with draft ID
     """
     try:
-        mail = get_mail()
-        draft_id = mail.create_draft(
+        draft_id = get_mail().create_draft(
             subject=subject,
             body=body,
             to=to,
@@ -282,7 +332,7 @@ def create_draft(
         recipients = ", ".join(to) if to else "No recipients"
         return f"Draft created. ID: {draft_id}\nTo: {recipients}\nSubject: {subject}"
 
-    except MailAppleScriptError as e:
+    except MAIL_ERRORS as e:
         return f"Error creating draft: {e}"
 
 
@@ -291,35 +341,36 @@ def create_reply_draft(
     message_id: str,
     body: str,
     reply_all: bool = False,
-    visible: bool = False,
+    account: str | None = None,
+    mailbox: str | None = None,
 ) -> str:
     """Create a reply draft to an existing message (does not send).
+
+    Mail always opens a compose window for replies; this cannot be suppressed.
 
     Args:
         message_id: ID of the message to reply to
         body: Reply body text
         reply_all: If True, reply to all recipients (default: False)
-        visible: Requested window behaviour. Mail always opens a compose window
-            for replies regardless of this value.
+        account: Account containing the message. Omit to use the default account.
+        mailbox: Mailbox containing the message, for a direct lookup.
 
     Returns:
         Success message with draft ID
     """
     try:
-        mail = get_mail()
-        draft_id = mail.create_reply_draft(
+        draft_id = get_mail().create_reply_draft(
             message_id=message_id,
             body=body,
             reply_all=reply_all,
-            visible=visible,
+            account=resolve_account(account),
+            mailbox=mailbox,
         )
 
         reply_type = "Reply-all" if reply_all else "Reply"
         return f"{reply_type} draft created. ID: {draft_id}\nOriginal message: {message_id}"
 
-    except MailMessageNotFoundError:
-        return f"Error: Message '{message_id}' not found."
-    except MailAppleScriptError as e:
+    except MAIL_ERRORS as e:
         return f"Error creating reply: {e}"
 
 
@@ -330,11 +381,13 @@ def create_forward_draft(
     body: str = "",
     cc: list[str] | None = None,
     bcc: list[str] | None = None,
-    visible: bool = False,
+    account: str | None = None,
+    mailbox: str | None = None,
 ) -> str:
     """Create a forward draft (does not send).
 
     Original message content and attachments are automatically included.
+    Mail always opens a compose window for forwards; this cannot be suppressed.
 
     Args:
         message_id: ID of the message to forward
@@ -342,34 +395,29 @@ def create_forward_draft(
         body: Optional body text to add before forwarded content
         cc: Optional CC recipients
         bcc: Optional BCC recipients
-        visible: Requested window behaviour. Mail always opens a compose window
-            for forwards regardless of this value.
+        account: Account containing the message. Omit to use the default account.
+        mailbox: Mailbox containing the message, for a direct lookup.
 
     Returns:
         Success message with draft ID
     """
     try:
-        if not to:
-            return "Error: At least one recipient required."
-
-        mail = get_mail()
-        draft_id = mail.create_forward_draft(
+        draft_id = get_mail().create_forward_draft(
             message_id=message_id,
             to=to,
             body=body,
             cc=cc,
             bcc=bcc,
-            visible=visible,
+            account=resolve_account(account),
+            mailbox=mailbox,
         )
 
-        recipients = ", ".join(to)
-        return f"Forward draft created. ID: {draft_id}\nTo: {recipients}\nOriginal message: {message_id}"
+        return (
+            f"Forward draft created. ID: {draft_id}\n"
+            f"To: {', '.join(to)}\nOriginal message: {message_id}"
+        )
 
-    except ValueError as e:
-        return f"Error: {e}"
-    except MailMessageNotFoundError:
-        return f"Error: Message '{message_id}' not found."
-    except MailAppleScriptError as e:
+    except MAIL_ERRORS as e:
         return f"Error creating forward: {e}"
 
 
@@ -377,7 +425,9 @@ def create_forward_draft(
 def send_draft(draft_id: str) -> str:
     """Send an existing draft by its ID.
 
-    Use this after create_draft, create_reply_draft, or create_forward_draft.
+    Draft IDs are Mail's volatile outgoing-message indices and are reused as
+    drafts open and close. Send immediately after creating the draft; an ID
+    held across other draft operations may resolve to a different message.
 
     Args:
         draft_id: ID of the draft to send
@@ -386,17 +436,11 @@ def send_draft(draft_id: str) -> str:
         Success or error message
     """
     try:
-        mail = get_mail()
-        success = mail.send_draft(draft_id)
-
-        if success:
+        if get_mail().send_draft(draft_id):
             return f"Draft {draft_id} sent successfully."
-        else:
-            return f"Failed to send draft {draft_id}."
+        return f"Failed to send draft {draft_id}."
 
-    except MailMessageNotFoundError:
-        return f"Error: Draft '{draft_id}' not found."
-    except MailAppleScriptError as e:
+    except MAIL_ERRORS as e:
         return f"Error sending draft: {e}"
 
 

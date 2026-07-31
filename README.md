@@ -58,10 +58,16 @@ Add this to your Claude Desktop config (`~/Library/Application Support/Claude/cl
 
 | Tool | Description |
 |------|-------------|
+| `list_accounts` | List accounts and their addresses (use to find `DEFAULT_ACCOUNT_NAME`) |
 | `list_mailboxes` | List mailboxes for an account |
 | `search_messages` | Search with filters (sender, subject, read status) |
 | `get_message` | Get full message details and content |
 | `get_attachments` | List attachments on a message |
+
+Tools that take a `message_id` also accept optional `account` and `mailbox`
+arguments. Passing both turns an every-account/every-mailbox scan into a direct
+lookup; `search_messages` reports the location of each result so it can be
+threaded through.
 
 ### Draft
 
@@ -76,7 +82,16 @@ Add this to your Claude Desktop config (`~/Library/Application Support/Claude/cl
 
 | Tool | Description |
 |------|-------------|
-| `delete_messages` | Move messages to Deleted Items |
+| `delete_messages` | Move messages to Deleted Items, optionally purging them |
+
+`permanent=true` moves each message to Deleted Items and then purges it from
+there. The two steps are reported separately, because a purge can fail
+independently of the move.
+
+> **Message IDs are volatile.** Apple Mail's integer message IDs are renumbered
+> as mail syncs — an ID from a search can later resolve to a *different*
+> message. Re-run a search immediately before acting on an ID, especially when
+> deleting.
 
 ## Architecture
 
@@ -94,12 +109,30 @@ The server communicates with Mail.app via AppleScript (`osascript`). Your creden
 ## Local Development
 
 ```bash
-git clone https://github.com/onormand/apple-outlook-mcp
+git clone https://github.com/olivernormand/apple-outlook-mcp
 cd apple-outlook-mcp
-uv sync
+uv sync --group dev
 
 uv run apple-outlook-mcp
 ```
+
+### Tests
+
+```bash
+uv run pytest
+```
+
+Tests inject a fake `_run_applescript`, so Mail does not need to be running.
+They assert on the generated AppleScript and on argument passing — notably that
+hostile input reaches `argv` and never the script text.
+
+### Security note
+
+User-supplied values are passed to `osascript` as `argv` arguments and read via
+`on run argv`. Nothing is interpolated into script text, so a crafted subject or
+message ID cannot be executed as AppleScript. This matters because email content
+is attacker-controlled and reaches a model's context. Do not reintroduce
+string interpolation of user values into scripts.
 
 ## Acknowledgments
 

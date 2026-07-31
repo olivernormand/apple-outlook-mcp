@@ -1,107 +1,53 @@
 """
 Utility functions for Apple Mail MCP.
+
+Note: there are deliberately no AppleScript escaping helpers here. Values are
+passed to osascript as `argv` arguments rather than interpolated into script
+text, so user data can never be parsed as code. See
+`AppleMailConnector._run_applescript`.
 """
 
 import re
-from typing import Any
+
+# Field and record separators used to pack AppleScript output. These are ASCII
+# control characters that cannot appear in a subject, sender or date, so unlike
+# a "|" they can never collide with message content.
+FIELD_SEP = "\x1f"
+RECORD_SEP = "\x1e"
+
+# Longest string accepted for a single argument. Email bodies can be large, but
+# an unbounded value would be passed straight to the osascript process.
+MAX_INPUT_LENGTH = 100_000
 
 
-def escape_applescript_string(s: str) -> str:
+def sanitize_input(value: object) -> str:
     """
-    Escape string for safe AppleScript insertion.
+    Coerce a value to a string safe to pass as an osascript argument.
+
+    This is not an escaping function. It only removes NUL bytes (which would
+    truncate a C-style argument) and bounds the length.
 
     Args:
-        s: String to escape
+        value: User input value
 
     Returns:
-        Escaped string safe for AppleScript
+        Sanitized string
 
     Examples:
-        >>> escape_applescript_string('Hello "World"')
-        'Hello \\\\"World\\\\"'
-        >>> escape_applescript_string('Path\\to\\file')
-        'Path\\\\to\\\\file'
+        >>> sanitize_input(None)
+        ''
+        >>> sanitize_input('a\\x00b')
+        'ab'
     """
-    return s.replace("\\", "\\\\").replace('"', '\\"')
+    if value is None:
+        return ""
 
+    s = str(value).replace("\x00", "")
 
-def parse_applescript_list(result: str) -> list[str]:
-    """
-    Parse AppleScript list result into Python list.
+    if len(s) > MAX_INPUT_LENGTH:
+        s = s[:MAX_INPUT_LENGTH]
 
-    AppleScript returns lists as comma-separated values.
-
-    Args:
-        result: AppleScript output
-
-    Returns:
-        List of strings
-    """
-    if not result or result == "":
-        return []
-
-    # Handle empty list
-    if result.strip() in ["{}", ""]:
-        return []
-
-    # Remove braces if present
-    result = result.strip()
-    if result.startswith("{") and result.endswith("}"):
-        result = result[1:-1]
-
-    # Split by comma and clean up
-    items = [item.strip() for item in result.split(",") if item.strip()]
-    return items
-
-
-def format_applescript_list(items: list[str]) -> str:
-    """
-    Format Python list for AppleScript.
-
-    Args:
-        items: List of strings
-
-    Returns:
-        AppleScript list format
-
-    Examples:
-        >>> format_applescript_list(['a', 'b', 'c'])
-        '{"a", "b", "c"}'
-    """
-    escaped_items = [f'"{escape_applescript_string(item)}"' for item in items]
-    return "{" + ", ".join(escaped_items) + "}"
-
-
-def parse_date_filter(date_str: str) -> str:
-    """
-    Convert human-readable date to AppleScript date expression.
-
-    Args:
-        date_str: Date string like "7 days ago", "2024-01-01", "last week"
-
-    Returns:
-        AppleScript date expression
-    """
-    # Handle relative dates
-    pattern = r"(\d+)\s+(day|week|month|year)s?\s+ago"
-    match = re.match(pattern, date_str.lower())
-
-    if match:
-        amount = int(match.group(1))
-        unit = match.group(2)
-        return f"(current date) - ({amount} * {unit}s)"
-
-    # Handle "last X"
-    if date_str.lower().startswith("last "):
-        unit = date_str[5:].strip().rstrip("s") + "s"
-        return f"(current date) - (1 * {unit})"
-
-    # Handle ISO dates (YYYY-MM-DD)
-    if re.match(r"\d{4}-\d{2}-\d{2}", date_str):
-        return f'date "{date_str}"'
-
-    # Default: return as is
-    return f'date "{date_str}"'
+    return s
 
 
 def validate_email(email: str) -> bool:
@@ -113,180 +59,48 @@ def validate_email(email: str) -> bool:
 
     Returns:
         True if valid, False otherwise
+
+    Examples:
+        >>> validate_email('a@b.com')
+        True
+        >>> validate_email('not-an-email')
+        False
     """
     pattern = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"
     return bool(re.match(pattern, email))
 
 
-def sanitize_input(value: Any) -> str:
+def parse_records(output: str, field_count: int) -> list[list[str]]:
     """
-    Sanitize user input for safety.
+    Parse control-character-delimited AppleScript output into rows of fields.
+
+    Rows with fewer than `field_count` fields are skipped; extra fields are
+    folded into the last column so that free-text trailing values (such as a
+    message body) survive intact.
 
     Args:
-        value: User input value
+        output: Raw osascript output
+        field_count: Expected number of fields per row
 
     Returns:
-        Sanitized string
+        List of rows, each a list of exactly `field_count` strings
+
+    Examples:
+        >>> parse_records('a\\x1fb\\x1ec\\x1fd', 2)
+        [['a', 'b'], ['c', 'd']]
+        >>> parse_records('a\\x1fb\\x1fc', 2)
+        [['a', 'b\\x1fc']]
     """
-    if value is None:
-        return ""
+    rows = []
 
-    # Convert to string
-    s = str(value)
+    for raw_row in output.split(RECORD_SEP):
+        if not raw_row:
+            continue
 
-    # Remove null bytes
-    s = s.replace("\x00", "")
+        fields = raw_row.split(FIELD_SEP, field_count - 1)
+        if len(fields) < field_count:
+            continue
 
-    # Limit length
-    max_length = 10000
-    if len(s) > max_length:
-        s = s[:max_length]
+        rows.append(fields)
 
-    return s
-
-
-def sanitize_filename(filename: str) -> str:
-    """
-    Sanitize filename for safe file operations.
-
-    Removes path traversal attempts, dangerous characters, and null bytes.
-
-    Args:
-        filename: Filename to sanitize
-
-    Returns:
-        Sanitized filename
-
-    Example:
-        >>> sanitize_filename("../../../etc/passwd")
-        'etc_passwd'
-        >>> sanitize_filename("my-file_v2.txt")
-        'my-file_v2.txt'
-    """
-    import re
-    from pathlib import Path
-
-    # Remove null bytes
-    filename = filename.replace("\x00", "")
-
-    # Get basename only (no path components)
-    filename = Path(filename).name
-
-    # Replace dangerous characters with underscore
-    # Keep: letters, numbers, dash, underscore, period
-    filename = re.sub(r'[^a-zA-Z0-9._-]', '_', filename)
-
-    # Remove leading dots (hidden files)
-    filename = filename.lstrip('.')
-
-    # Limit length
-    max_length = 255
-    if len(filename) > max_length:
-        # Preserve extension
-        name, ext = filename.rsplit('.', 1) if '.' in filename else (filename, '')
-        if ext:
-            name = name[:max_length - len(ext) - 1]
-            filename = f"{name}.{ext}"
-        else:
-            filename = filename[:max_length]
-
-    # Ensure not empty
-    if not filename:
-        filename = "unnamed_file"
-
-    return filename
-
-
-def sanitize_mailbox_name(name: str) -> str:
-    """
-    Sanitize mailbox/folder name for safe operations.
-
-    Args:
-        name: Mailbox name to sanitize
-
-    Returns:
-        Sanitized mailbox name
-
-    Example:
-        >>> sanitize_mailbox_name("Valid Name")
-        'Valid Name'
-        >>> sanitize_mailbox_name("../../../etc")
-        ''
-    """
-    import re
-
-    # Remove null bytes
-    name = name.replace("\x00", "")
-
-    # Remove path traversal attempts
-    name = name.replace("..", "")
-    name = name.replace("/", "")
-    name = name.replace("\\", "")
-
-    # Remove dangerous characters but keep spaces, dashes, underscores
-    name = re.sub(r'[<>:"|?*]', '', name)
-
-    # Trim whitespace
-    name = name.strip()
-
-    return name
-
-
-def validate_flag_color(color: str) -> bool:
-    """
-    Validate flag color name.
-
-    Args:
-        color: Flag color name
-
-    Returns:
-        True if valid color, False otherwise
-
-    Example:
-        >>> validate_flag_color("red")
-        True
-        >>> validate_flag_color("invalid")
-        False
-    """
-    valid_colors = {"none", "orange", "red", "yellow", "blue", "green", "purple", "gray"}
-    return color.lower() in valid_colors
-
-
-def get_flag_index(color: str) -> int:
-    """
-    Get AppleScript flag index for a color name.
-
-    Args:
-        color: Flag color name
-
-    Returns:
-        Flag index for AppleScript (-1 to 6)
-
-    Raises:
-        ValueError: If color is invalid
-
-    Example:
-        >>> get_flag_index("red")
-        1
-        >>> get_flag_index("none")
-        -1
-    """
-    color_map = {
-        "none": -1,
-        "orange": 0,
-        "red": 1,
-        "yellow": 2,
-        "blue": 3,
-        "green": 4,
-        "purple": 5,
-        "gray": 6,
-    }
-
-    color_lower = color.lower()
-    if color_lower not in color_map:
-        raise ValueError(
-            f"Invalid flag color: {color}. "
-            f"Valid colors: {', '.join(color_map.keys())}"
-        )
-
-    return color_map[color_lower]
+    return rows
