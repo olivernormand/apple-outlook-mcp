@@ -15,6 +15,12 @@ class MailAccountNotFoundError(MailError):
     pass
 
 
+class MailAccountNotConfiguredError(MailError):
+    """No account was given and no default is configured."""
+
+    pass
+
+
 class MailMailboxNotFoundError(MailError):
     """Mailbox does not exist."""
 

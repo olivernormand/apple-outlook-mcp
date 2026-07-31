@@ -497,6 +497,7 @@ class AppleMailConnector:
         to: list[str] | None = None,
         cc: list[str] | None = None,
         bcc: list[str] | None = None,
+        visible: bool = False,
     ) -> str:
         """
         Create a new email draft.
@@ -507,6 +508,7 @@ class AppleMailConnector:
             to: List of To recipients (optional for drafts)
             cc: List of CC recipients
             bcc: List of BCC recipients
+            visible: If True, open a compose window (default: False, stays in background)
 
         Returns:
             Draft message ID
@@ -524,7 +526,7 @@ class AppleMailConnector:
 
         script = f"""
         tell application "Mail"
-            set theMessage to make new outgoing message with properties {{subject:"{subject_safe}", content:"{body_safe}", visible:true}}
+            set theMessage to make new outgoing message with properties {{subject:"{subject_safe}", content:"{body_safe}", visible:{str(visible).lower()}}}
 
             tell theMessage
                 -- Add To recipients
@@ -556,6 +558,7 @@ class AppleMailConnector:
         message_id: str,
         body: str,
         reply_all: bool = False,
+        visible: bool = False,
     ) -> str:
         """
         Create a reply draft to an existing message.
@@ -564,6 +567,9 @@ class AppleMailConnector:
             message_id: ID of message to reply to
             body: Reply body text
             reply_all: If True, reply to all recipients
+            visible: Requested window behaviour. NOTE: Mail ignores the
+                `opening window` parameter on `reply` and always shows a
+                compose window, so False is not currently honoured here.
 
         Returns:
             Draft message ID
@@ -573,6 +579,7 @@ class AppleMailConnector:
         """
         body_safe = escape_applescript_string(sanitize_input(body))
         reply_type = "reply to all" if reply_all else "reply"
+        window_clause = "with opening window" if visible else "without opening window"
 
         script = f"""
         tell application "Mail"
@@ -581,8 +588,8 @@ class AppleMailConnector:
                     try
                         set origMsg to first message of mb whose id is "{message_id}"
 
-                        -- Create reply message (opens in compose window)
-                        set replyMsg to {reply_type} origMsg with opening window
+                        -- Create reply message
+                        set replyMsg to {reply_type} origMsg {window_clause}
 
                         -- Set body content
                         set content of replyMsg to "{body_safe}"
@@ -637,6 +644,7 @@ class AppleMailConnector:
         body: str = "",
         cc: list[str] | None = None,
         bcc: list[str] | None = None,
+        visible: bool = False,
     ) -> str:
         """
         Create a forward draft to recipients.
@@ -647,6 +655,9 @@ class AppleMailConnector:
             body: Optional body text to add before forwarded content
             cc: Optional CC recipients
             bcc: Optional BCC recipients
+            visible: Requested window behaviour. NOTE: Mail ignores the
+                `opening window` parameter on `forward` and always shows a
+                compose window, so False is not currently honoured here.
 
         Returns:
             Draft message ID
@@ -676,6 +687,7 @@ class AppleMailConnector:
                     raise ValueError(f"Invalid BCC email address: {email}")
 
         body_safe = escape_applescript_string(sanitize_input(body))
+        window_clause = "with opening window" if visible else "without opening window"
         to_list = format_applescript_list(to)
         cc_list = format_applescript_list(cc) if cc else '""'
         bcc_list = format_applescript_list(bcc) if bcc else '""'
@@ -687,8 +699,8 @@ class AppleMailConnector:
                     try
                         set origMsg to first message of mb whose id is "{message_id}"
 
-                        -- Create forward message (opens in compose window)
-                        set fwdMsg to forward origMsg with opening window
+                        -- Create forward message
+                        set fwdMsg to forward origMsg {window_clause}
 
                         -- Add body text before forwarded content
                         if "{body_safe}" is not "" then

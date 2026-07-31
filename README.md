@@ -16,6 +16,27 @@ An MCP server for managing Exchange/Outlook accounts in Apple Mail on macOS.
 - Apple Mail configured with an Exchange/Outlook account
 - macOS (uses AppleScript to control Mail.app)
 
+### Configuration
+
+Copy `.env.example` to `.env` and set your default account:
+
+```bash
+cp .env.example .env
+```
+
+```
+DEFAULT_ACCOUNT_NAME=Home
+```
+
+`DEFAULT_ACCOUNT_NAME` is the account name as it appears in Mail.app. Tools that
+take an `account` argument use it when the argument is omitted, so you rarely
+need to pass one explicitly. `.env` is gitignored — the account name is never
+committed. Real environment variables take precedence over the file, so you can
+override it per-deployment.
+
+If no account is passed and `DEFAULT_ACCOUNT_NAME` is unset, tools fail with an
+explicit error rather than guessing.
+
 ### Configure Claude Desktop
 
 Add this to your Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json`):
@@ -61,7 +82,11 @@ Add this to your Claude Desktop config (`~/Library/Application Support/Claude/cl
 
 - **Local-first**: All operations run locally via AppleScript
 - **No OAuth**: Uses Apple Mail's existing account authentication
-- **Draft workflow**: Emails open in compose windows for review before sending
+- **Draft workflow**: Drafts are created without sending. `create_draft` composes in
+  the background by default; pass `visible=true` to open a compose window instead.
+  Replies and forwards always open a window — Mail ignores the `opening window`
+  parameter on its `reply` and `forward` commands, so `visible=false` has no
+  effect there.
 - **Exchange-optimized**: Uses Exchange mailbox naming (Inbox, Sent Items, Deleted Items)
 
 The server communicates with Mail.app via AppleScript (`osascript`). Your credentials stay in Apple Mail - this server never handles authentication directly.

@@ -2,7 +2,9 @@
 
 from fastmcp import FastMCP
 
+from .config import resolve_account
 from .exceptions import (
+    MailAccountNotConfiguredError,
     MailAccountNotFoundError,
     MailAppleScriptError,
     MailMailboxNotFoundError,
@@ -31,16 +33,17 @@ def get_mail() -> AppleMailConnector:
 
 
 @mcp.tool
-def list_mailboxes(account: str) -> str:
+def list_mailboxes(account: str | None = None) -> str:
     """List all mailboxes for an account.
 
     Args:
-        account: Account name (e.g., "Home", "Work")
+        account: Account name. Omit to use the configured default account.
 
     Returns:
         Formatted list of mailboxes with unread counts
     """
     try:
+        account = resolve_account(account)
         mail = get_mail()
         mailboxes = mail.list_mailboxes(account)
 
@@ -64,6 +67,8 @@ def list_mailboxes(account: str) -> str:
 
         return "\n".join(lines)
 
+    except MailAccountNotConfiguredError as e:
+        return f"Error: {e}"
     except MailAccountNotFoundError:
         return f"Error: Account '{account}' not found."
     except MailAppleScriptError as e:
@@ -72,7 +77,7 @@ def list_mailboxes(account: str) -> str:
 
 @mcp.tool
 def search_messages(
-    account: str,
+    account: str | None = None,
     mailbox: str = "Inbox",
     sender_contains: str | None = None,
     subject_contains: str | None = None,
@@ -82,7 +87,7 @@ def search_messages(
     """Search for messages matching criteria.
 
     Args:
-        account: Account name (e.g., "Home", "Work")
+        account: Account name. Omit to use the configured default account.
         mailbox: Mailbox name (default: "Inbox")
         sender_contains: Filter by sender email/name
         subject_contains: Filter by subject keywords
@@ -93,6 +98,7 @@ def search_messages(
         Formatted list of matching messages
     """
     try:
+        account = resolve_account(account)
         mail = get_mail()
         messages = mail.search_messages(
             account=account,
@@ -117,6 +123,8 @@ def search_messages(
 
         return "\n".join(lines)
 
+    except MailAccountNotConfiguredError as e:
+        return f"Error: {e}"
     except (MailAccountNotFoundError, MailMailboxNotFoundError) as e:
         return f"Error: {e}"
     except MailAppleScriptError as e:
@@ -245,10 +253,9 @@ def create_draft(
     to: list[str] | None = None,
     cc: list[str] | None = None,
     bcc: list[str] | None = None,
+    visible: bool = False,
 ) -> str:
     """Create a new email draft (does not send).
-
-    The draft will open in a compose window for review.
 
     Args:
         subject: Email subject
@@ -256,6 +263,7 @@ def create_draft(
         to: List of recipient email addresses (optional)
         cc: List of CC recipients (optional)
         bcc: List of BCC recipients (optional)
+        visible: Open a compose window for review (default: False)
 
     Returns:
         Success message with draft ID
@@ -268,6 +276,7 @@ def create_draft(
             to=to,
             cc=cc,
             bcc=bcc,
+            visible=visible,
         )
 
         recipients = ", ".join(to) if to else "No recipients"
@@ -282,15 +291,16 @@ def create_reply_draft(
     message_id: str,
     body: str,
     reply_all: bool = False,
+    visible: bool = False,
 ) -> str:
     """Create a reply draft to an existing message (does not send).
-
-    The draft will open in a compose window for review.
 
     Args:
         message_id: ID of the message to reply to
         body: Reply body text
         reply_all: If True, reply to all recipients (default: False)
+        visible: Requested window behaviour. Mail always opens a compose window
+            for replies regardless of this value.
 
     Returns:
         Success message with draft ID
@@ -301,6 +311,7 @@ def create_reply_draft(
             message_id=message_id,
             body=body,
             reply_all=reply_all,
+            visible=visible,
         )
 
         reply_type = "Reply-all" if reply_all else "Reply"
@@ -319,10 +330,10 @@ def create_forward_draft(
     body: str = "",
     cc: list[str] | None = None,
     bcc: list[str] | None = None,
+    visible: bool = False,
 ) -> str:
     """Create a forward draft (does not send).
 
-    The draft will open in a compose window for review.
     Original message content and attachments are automatically included.
 
     Args:
@@ -331,6 +342,8 @@ def create_forward_draft(
         body: Optional body text to add before forwarded content
         cc: Optional CC recipients
         bcc: Optional BCC recipients
+        visible: Requested window behaviour. Mail always opens a compose window
+            for forwards regardless of this value.
 
     Returns:
         Success message with draft ID
@@ -346,6 +359,7 @@ def create_forward_draft(
             body=body,
             cc=cc,
             bcc=bcc,
+            visible=visible,
         )
 
         recipients = ", ".join(to)
